@@ -123,3 +123,61 @@ scaled <- combined %>% mutate(across(all_of(NUM), ~ as.numeric(scale(.x)), .name
 print(summary(select(scaled, ends_with("_z"))))
 
 write_csv(combined, "data/processed/heart_clean.csv")
+
+# -----------------------------------------------------------------------------
+# 3. Exploratory data analysis
+# -----------------------------------------------------------------------------
+
+# 3.1 Summary statistics
+skew <- function(x) { n <- length(x); m <- mean(x); s <- sd(x); n / ((n - 1) * (n - 2)) * sum(((x - m) / s)^3) }
+summary_stats <- combined %>%
+  pivot_longer(all_of(NUM), names_to = "variable") %>%
+  group_by(variable) %>%
+  summarise(mean = mean(value), sd = sd(value), min = min(value), median = median(value),
+            max = max(value), skew = skew(value)) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  arrange(match(variable, NUM))
+print(summary_stats)
+print(combined %>% group_by(outcome) %>% summarise(across(all_of(NUM), ~ round(mean(.x), 1))))
+print(table(combined$outcome))
+
+# 3.2 Histograms
+p_hist <- ggplot(long, aes(value, fill = outcome)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 25, position = "identity", alpha = 0.45) +
+  geom_density(aes(colour = outcome), fill = NA, linewidth = 0.8) +
+  facet_wrap(~ factor(variable, levels = NUM), scales = "free", ncol = 3) +
+  scale_fill_manual(values = PALETTE) + scale_colour_manual(values = PALETTE) +
+  labs(x = NULL, y = "Density", fill = "Outcome", colour = "Outcome",
+       title = "Distributions of numeric variables by outcome") +
+  theme(legend.position = "bottom")
+ggsave("figures/01_histograms.png", p_hist, width = 11, height = 6, dpi = 150, bg = "white")
+print(p_hist)
+
+# 3.3 Box plots and outliers
+long_z <- scaled %>%
+  pivot_longer(ends_with("_z"), names_to = "variable", values_to = "z") %>%
+  mutate(variable = factor(sub("_z$", "", variable), levels = NUM))
+p_box <- ggplot(long_z, aes(variable, z, fill = outcome)) +
+  geom_boxplot(outlier.size = 1) +
+  scale_fill_manual(values = PALETTE) +
+  labs(x = NULL, y = "z-score", fill = "Outcome", title = "Standardised numeric variables by outcome")
+ggsave("figures/02_boxplots.png", p_box, width = 10, height = 4.5, dpi = 150, bg = "white")
+print(p_box)
+
+iqr_outliers <- function(x) { q <- quantile(x, c(.25, .75)); i <- q[2] - q[1]; sum(x < q[1] - 1.5 * i | x > q[2] + 1.5 * i) }
+print(sapply(combined[NUM], iqr_outliers))
+
+# 3.4 Scatter plot: age vs maximum heart rate
+p_scatter <- ggplot(combined, aes(age, max_hr, colour = outcome)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = FALSE, linewidth = 1.2) +
+  scale_colour_manual(values = PALETTE) +
+  labs(x = "Age (years)", y = "Maximum heart rate", colour = "Outcome",
+       title = "Maximum heart rate falls with age and is lower in patients with disease")
+ggsave("figures/03_scatter_age_maxhr.png", p_scatter, width = 7, height = 5, dpi = 150, bg = "white")
+print(p_scatter)
+
+# 3.5 Disease rate by group (patterns)
+print(combined %>% group_by(sex_label) %>% summarise(rate = round(100 * mean(target), 1)))
+print(combined %>% group_by(exercise_angina) %>% summarise(rate = round(100 * mean(target), 1)))
+print(combined %>% group_by(source) %>% summarise(rate = round(100 * mean(target), 1)))

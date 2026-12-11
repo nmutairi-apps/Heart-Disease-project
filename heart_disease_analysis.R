@@ -1,12 +1,3 @@
-# =============================================================================
-# IS 6114 Data Analytics - Course Project
-# Heart Disease Prediction using the UCI Heart Disease dataset
-#
-# How to run: open this file in RStudio (from the project folder) and click "Source".
-# Packages needed (install once):
-# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "caret", "recipes",
-#                    "glmnet", "kernlab", "randomForest", "gbm", "pROC", "rstudioapi"))
-# =============================================================================
 
 library(readr)      # read data files
 library(dplyr)      # data manipulation

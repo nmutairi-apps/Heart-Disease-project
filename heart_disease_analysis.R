@@ -1,3 +1,12 @@
+# =============================================================================
+# IS 6114 Data Analytics - Course Project
+# Heart Disease Prediction using the UCI Heart Disease dataset
+#
+# How to run: open this file in RStudio (from the project folder) and click "Source".
+# Packages needed (install once):
+# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "caret", "recipes",
+#                    "glmnet", "kernlab", "randomForest", "gbm", "pROC", "rstudioapi"))
+# =============================================================================
 
 library(readr)      # read data files
 library(dplyr)      # data manipulation
@@ -181,3 +190,45 @@ print(p_scatter)
 print(combined %>% group_by(sex_label) %>% summarise(rate = round(100 * mean(target), 1)))
 print(combined %>% group_by(exercise_angina) %>% summarise(rate = round(100 * mean(target), 1)))
 print(combined %>% group_by(source) %>% summarise(rate = round(100 * mean(target), 1)))
+
+# -----------------------------------------------------------------------------
+# 4. Statistical analysis
+# -----------------------------------------------------------------------------
+
+# 4.1 Normality check (Shapiro-Wilk)
+print(sapply(combined[NUM], function(x) shapiro.test(x)$p.value))
+
+# 4.2 Welch t-test and Mann-Whitney U test (numeric variables)
+d  <- filter(combined, target == 1)
+nd <- filter(combined, target == 0)
+ttests <- bind_rows(lapply(NUM, function(v) tibble(
+  variable = v, mean_disease = mean(d[[v]]), mean_no_disease = mean(nd[[v]]),
+  t = t.test(d[[v]], nd[[v]])$statistic,
+  p_t = t.test(d[[v]], nd[[v]])$p.value,
+  p_mannwhitney = wilcox.test(d[[v]], nd[[v]], exact = FALSE)$p.value)))
+print(ttests)
+
+# 4.3 Chi-square tests (categorical variables)
+chi <- bind_rows(lapply(c(CAT, "source"), function(v) {
+  test <- chisq.test(table(combined[[v]], combined$target))
+  tibble(variable = v, chi2 = unname(test$statistic), dof = unname(test$parameter), p = test$p.value)
+}))
+print(chi)
+
+# 4.4 Multiple logistic regression (odds ratios with 95% CI)
+lr_df <- scaled %>% mutate(chest_pain = factor(chest_pain), rest_ecg = factor(rest_ecg))
+logit <- glm(target ~ age_z + resting_bp_z + cholesterol_z + max_hr_z + st_depression_z + sex +
+               chest_pain + fasting_bs + rest_ecg + exercise_angina + source,
+             data = lr_df, family = binomial)
+print(summary(logit))
+
+ci <- confint.default(logit)
+or_table <- tibble(term = names(coef(logit)), OR = exp(coef(logit)),
+                   CI_low = exp(ci[, 1]), CI_high = exp(ci[, 2]),
+                   p = summary(logit)$coefficients[, 4]) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+print(or_table)
+
+pseudo_r2 <- 1 - as.numeric(logLik(logit)) / as.numeric(logLik(update(logit, . ~ 1)))
+lr_p <- pchisq(logit$null.deviance - logit$deviance, logit$df.null - logit$df.residual, lower.tail = FALSE)
+cat("McFadden pseudo R2 =", round(pseudo_r2, 3), "; likelihood-ratio test p =", signif(lr_p, 3), "\n")

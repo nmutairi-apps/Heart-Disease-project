@@ -1,4 +1,5 @@
 
+
 library(readr)      # read data files
 library(dplyr)      # data manipulation
 library(tidyr)      # reshaping
@@ -223,3 +224,92 @@ print(or_table)
 pseudo_r2 <- 1 - as.numeric(logLik(logit)) / as.numeric(logLik(update(logit, . ~ 1)))
 lr_p <- pchisq(logit$null.deviance - logit$deviance, logit$df.null - logit$df.residual, lower.tail = FALSE)
 cat("McFadden pseudo R2 =", round(pseudo_r2, 3), "; likelihood-ratio test p =", signif(lr_p, 3), "\n")
+
+# -----------------------------------------------------------------------------
+# 5. Machine learning
+# -----------------------------------------------------------------------------
+ml_data <- combined_raw %>%
+  transmute(across(all_of(NUM)),
+            across(all_of(c(CAT, "source")), ~ factor(.x)),
+            outcome = factor(if_else(target == 1, "Disease", "NoDisease"), levels = c("Disease", "NoDisease")))
+
+# 5.1 Stratified 80/20 train-test split
+set.seed(42)
+idx <- createDataPartition(ml_data$outcome, p = 0.8, list = FALSE)
+train_df <- ml_data[idx, ]
+test_df  <- ml_data[-idx, ]
+cat("Train:", nrow(train_df), "| Test:", nrow(test_df), "\n")
+
+# 5.2 Preprocessing recipe (learned inside each CV fold -> no data leakage)
+rec <- recipe(outcome ~ ., data = train_df) %>%
+  step_impute_median(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_dummy(all_nominal_predictors())
+
+# 5.3 5-fold cross-validation (same folds for all models) and tuning grids
+set.seed(42)
+folds <- createFolds(train_df$outcome, k = 5, returnTrain = TRUE)
+summary_fn <- function(data, lev = NULL, model = NULL)
+  c(twoClassSummary(data, lev, model), defaultSummary(data, lev, model))
+ctrl <- trainControl(method = "cv", number = 5, index = folds, classProbs = TRUE,
+                     summaryFunction = summary_fn, savePredictions = "final")
+
+models <- list(
+  "Logistic Regression" = list(method = "glmnet", grid = expand.grid(alpha = 0, lambda = 10^seq(-4, 0, by = 0.5))),
+  "k-NN"                = list(method = "knn", grid = expand.grid(k = c(5, 11, 21, 31))),
+  "SVM (RBF)"           = list(method = "svmRadial", grid = expand.grid(C = c(0.1, 1, 10), sigma = c(0.01, 0.05, 0.1))),
+  "Random Forest"       = list(method = "rf", grid = expand.grid(mtry = c(2, 4, 6))),
+  "Gradient Boosting"   = list(method = "gbm", grid = expand.grid(n.trees = c(100, 200), interaction.depth = c(2, 3),
+                                                                  shrinkage = c(0.05, 0.1), n.minobsinnode = 10))
+)
+
+fits <- list()
+for (name in names(models)) {
+  set.seed(42)
+  args <- list(rec, data = train_df, method = models[[name]]$method, metric = "ROC",
+               trControl = ctrl, tuneGrid = models[[name]]$grid)
+  if (models[[name]]$method == "gbm") args$verbose <- FALSE
+  if (models[[name]]$method == "rf") args$ntree <- 500
+  fits[[name]] <- do.call(train, args)
+}
+
+cv_table <- bind_rows(lapply(names(fits), function(name) {
+  f <- fits[[name]]
+  best <- merge(f$results, f$bestTune)
+  tibble(model = name, cv_roc_auc = best$ROC, cv_auc_sd = best$ROCSD, cv_accuracy = best$Accuracy,
+         best_params = paste(names(f$bestTune), f$bestTune, sep = " = ", collapse = ", "))
+})) %>% arrange(desc(cv_roc_auc))
+print(cv_table)
+
+# 5.4 Model selection: among models within one standard error of the best CV AUC, choose the simplest
+simplicity <- c("Logistic Regression", "k-NN", "SVM (RBF)", "Gradient Boosting", "Random Forest")
+se <- cv_table$cv_auc_sd[1] / sqrt(5)
+eligible <- cv_table$model[cv_table$cv_roc_auc >= cv_table$cv_roc_auc[1] - se]
+best_name <- simplicity[simplicity %in% eligible][1]
+cat("Chosen model:", best_name, "\n")
+
+# 5.5 Final evaluation on the test set
+evaluate <- function(fit) {
+  prob <- predict(fit, newdata = test_df, type = "prob", na.action = na.pass)[, "Disease"]
+  pred <- if_else(prob >= 0.5, "Disease", "NoDisease")
+  tp <- sum(pred == "Disease" & test_df$outcome == "Disease")
+  fp <- sum(pred == "Disease" & test_df$outcome == "NoDisease")
+  fn <- sum(pred == "NoDisease" & test_df$outcome == "Disease")
+  tn <- sum(pred == "NoDisease" & test_df$outcome == "NoDisease")
+  precision <- tp / (tp + fp); recall <- tp / (tp + fn)
+  list(metrics = tibble(accuracy = (tp + tn) / nrow(test_df), precision = precision, recall = recall,
+                        f1 = 2 * precision * recall / (precision + recall),
+                        roc_auc = as.numeric(auc(roc(test_df$outcome, prob, levels = c("NoDisease", "Disease"),
+                                                     direction = "<", quiet = TRUE)))),
+       cm = matrix(c(tn, fp, fn, tp), nrow = 2, byrow = TRUE,
+                   dimnames = list(c("Actual: no disease", "Actual: disease"),
+                                   c("Predicted: no disease", "Predicted: disease"))))
+}
+evals <- lapply(fits, evaluate)
+test_table <- bind_rows(lapply(names(evals), function(n) bind_cols(tibble(model = n), evals[[n]]$metrics))) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+print(test_table)
+
+cat("Confusion matrix -", best_name, "\n")
+print(evals[[best_name]]$cm)
